@@ -59,15 +59,38 @@
 
     button:disabled {
       opacity: 0.65;
-      cursor: not-allowed;
+      cursor: wait;
+    }
+
+    .manual-links {
+      margin-top: 18px;
+      font-size: 14px;
+    }
+
+    .manual-links a {
+      color: #1677ff;
+      text-decoration: none;
+    }
+
+    .manual-links a:hover {
+      text-decoration: underline;
     }
   </style>
 </head>
 
 <body>
   <main class="container">
-    <div id="message" class="message loading">
-      正在检测可用线路，请稍候……
+    <div>
+      <div id="message" class="message loading" role="status">
+        正在检测可用线路，请稍候……
+      </div>
+
+      <div class="manual-links">
+        手动访问：
+        <a href="https://ai.bitreef.cc/">主线路</a>
+        ·
+        <a href="https://ai.2026ms.cn/">备用线路</a>
+      </div>
     </div>
   </main>
 
@@ -75,34 +98,29 @@
     const lines = [
       {
         name: "主线路",
-        url: "https://ai.bitreef.cc",
+        url: "https://ai.bitreef.cc/",
         pingUrl: "https://ai.bitreef.cc/api/status"
       },
       {
         name: "备用线路",
-        url: "https://ai.2026ms.cn",
+        url: "https://ai.2026ms.cn/",
         pingUrl: "https://ai.2026ms.cn/api/status"
       }
     ];
 
     const CHECK_TIMEOUT = 5000;
-
-    function getMessageElement() {
-      return document.getElementById("message");
-    }
+    const messageElement = document.getElementById("message");
 
     function showMessage(text, type = "loading") {
-      const element = getMessageElement();
-
-      element.textContent = text;
-      element.className = `message ${type}`;
+      messageElement.textContent = text;
+      messageElement.className = `message ${type}`;
     }
 
     function showUnavailable() {
-      const element = getMessageElement();
+      messageElement.replaceChildren();
+      messageElement.className = "message error";
 
-      element.textContent = "当前没有可用线路，请稍后重试。";
-      element.className = "message error";
+      messageElement.append("当前没有检测到可用线路，请稍后重试。");
 
       const button = document.createElement("button");
       button.type = "button";
@@ -114,8 +132,8 @@
         redirectToAvailableLine().catch(showUnavailable);
       });
 
-      element.appendChild(document.createElement("br"));
-      element.appendChild(button);
+      messageElement.appendChild(document.createElement("br"));
+      messageElement.appendChild(button);
     }
 
     async function checkLine(line) {
@@ -126,32 +144,37 @@
         controller.abort();
       }, CHECK_TIMEOUT);
 
-      const separator = line.pingUrl.includes("?") ? "&" : "?";
-      const healthUrl =
-        `${line.pingUrl}${separator}_=${Date.now()}`;
+      const healthUrl = new URL(line.pingUrl);
+      healthUrl.searchParams.set("_", String(Date.now()));
 
       try {
-        const response = await fetch(healthUrl, {
+        /*
+         * no-cors 模式下，成功时会返回 opaque 响应：
+         * 不能读取状态码和响应体，但可以用于判断 fetch 是否报错。
+         *
+         * 如果接口配置了正确的 CORS，也可以改成 mode: "cors"，
+         * 并通过 response.ok 检查真实 HTTP 状态。
+         */
+        await fetch(healthUrl, {
           method: "GET",
-          mode: "cors",
+          mode: "no-cors",
           cache: "no-store",
           credentials: "omit",
-          redirect: "error",
           signal: controller.signal
         });
 
         return {
           line,
-          available: response.ok,
-          latency: performance.now() - startedAt,
-          status: response.status
+          available: true,
+          latency: performance.now() - startedAt
         };
       } catch (error) {
+        console.warn(`${line.name}检测失败：`, error);
+
         return {
           line,
           available: false,
           latency: Infinity,
-          status: 0,
           error
         };
       } finally {
@@ -162,9 +185,7 @@
     async function redirectToAvailableLine() {
       showMessage("正在检测可用线路，请稍候……", "loading");
 
-      const results = await Promise.all(
-        lines.map(checkLine)
-      );
+      const results = await Promise.all(lines.map(checkLine));
 
       const availableLines = results
         .filter(result => result.available)
@@ -177,17 +198,15 @@
 
       const selected = availableLines[0];
 
-      showMessage(
-        `正在跳转到${selected.line.name}……`,
-        "success"
-      );
+      showMessage(`正在跳转到${selected.line.name}……`, "success");
 
       setTimeout(() => {
         window.location.replace(selected.line.url);
       }, 300);
     }
 
-    redirectToAvailableLine().catch(() => {
+    redirectToAvailableLine().catch(error => {
+      console.error("线路检测出错：", error);
       showUnavailable();
     });
   </script>
