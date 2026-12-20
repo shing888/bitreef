@@ -9,15 +9,21 @@
   const lines = [
     { name: "主线路", url: "https://ai.bitreef.cc", pingUrl: "https://ai.bitreef.cc/api/status" },
     { name: "备用线路", url: "https://ai.cqlup.com", pingUrl: "https://ai.cqlup.com/api/status" }
-  ];
+  ]
 
-  const CHECK_TIMEOUT = 5000;
-  const REDIRECT_DELAY = 0; // 不显示页面，立即跳转
+  const CHECK_TIMEOUT = 5000;   // 单线路探测超时
+  const REDIRECT_DELAY = 0;     // 不显示页面，立即跳转
 
+  /**
+   * 探测单条线路是否可用。
+   * 说明：跨域场景下浏览器可能只能拿到 opaque 响应（no-cors），
+   * 此时无法读取 status，只能判断"网络层是否可达"。
+   * 若服务端返回了可读响应（同源或带 CORS 头），则进一步校验 response.ok。
+   */
   function checkLine(line) {
     return new Promise((resolve) => {
-      const image = new Image();
       const startedAt = performance.now();
+      const controller = new AbortController();
       let finished = false;
 
       const finish = (available) => {
@@ -31,21 +37,53 @@
         });
       };
 
-      const timeout = setTimeout(() => finish(false), CHECK_TIMEOUT);
+      const timeout = setTimeout(() => {
+        controller.abort();
+        finish(false);
+      }, CHECK_TIMEOUT);
 
-      image.onload = () => finish(true);
-      image.onerror = () => finish(true);
+      const url = `${line.pingUrl}${line.pingUrl.includes("?") ? "&" : "?"}_=${Date.now()}`;
 
-      image.src = `${line.pingUrl}${line.pingUrl.includes("?") ? "&" : "?"}_=${Date.now()}`;
+      fetch(url, {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal
+      })
+        .then((response) => {
+          // 同源或带 CORS 头时，response.type 为 "basic"/"cors"，可读 status
+          if (response.type === "opaque") {
+            // no-cors 场景：只能确认网络层可达
+            finish(true);
+            return;
+          }
+          // 可读响应：2xx/3xx 视为可用，其余视为不可用
+          finish(response.ok || (response.status >= 300 && response.status < 400));
+        })
+        .catch(() => {
+          // 网络错误、超时 abort、DNS 失败等
+          finish(false);
+        });
     });
   }
 
   async function redirect() {
     const results = await Promise.all(lines.map(checkLine));
 
-    const available = results.filter((result) => result.available);
-    const selected = (available.length ? available : results)
-      .sort((a, b) => a.latency - b.latency)[0].line;
+    const available = results.filter((r) => r.available);
+
+    // 只有真正可用的线路才参与"最快"选择；全部不可用时回退主线路
+    const selected = available.length
+      ? available.sort((a, b) => a.latency - b.latency)[0].line
+      : lines[0];
+
+    // 跳转前做一次最终确认，避免并发探测结果过期
+    const finalCheck = await checkLine(selected);
+    if (!finalCheck.available) {
+      // 选中线路在跳转前失效，尝试其他可用线路
+      const fallback = available.find((r) => r.line.url !== selected.url);
+      window.location.replace((fallback ? fallback.line : lines[0]).url);
+      return;
+    }
 
     window.location.replace(selected.url);
   }
